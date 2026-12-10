@@ -1,0 +1,520 @@
+<!doctype html>
+<html lang="en" data-bs-theme="dark">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <title>Strangers - Video Chat</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <style>
+        html,
+        body {
+            height: 100%;
+        }
+
+        body {
+            height: 100dvh;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+
+        /* video stage */
+        .stage {
+            position: relative;
+            background: #000;
+            border-radius: .75rem;
+            overflow: hidden;
+            flex: 0 0 38%;
+            min-height: 0;
+        }
+
+        .stage video {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            display: block;
+        }
+
+        #local {
+            position: absolute;
+            right: .5rem;
+            bottom: .5rem;
+            width: 30%;
+            max-width: 190px;
+            height: auto;
+            aspect-ratio: 4 / 3;
+            border-radius: .5rem;
+            border: 2px solid rgba(255, 255, 255, .25);
+            transform: scaleX(-1);
+            background: #111;
+            display: none;
+        }
+
+        #overlay {
+            position: absolute;
+            inset: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: .75rem;
+            text-align: center;
+            padding: 1rem;
+            color: #adb5bd;
+            background: #0b0d10;
+        }
+
+        #overlay.d-none {
+            display: none !important;
+        }
+
+        /* chat */
+        .chat {
+            flex: 1 1 0;
+            min-height: 0;
+            display: flex;
+            flex-direction: column;
+        }
+
+        #log {
+            flex: 1 1 0;
+            min-height: 0;
+            overflow-y: auto;
+            padding: .75rem;
+            word-break: break-word;
+        }
+
+        .line {
+            margin-bottom: .35rem;
+        }
+
+        .line.sys {
+            color: var(--bs-secondary-color);
+            font-size: .9rem;
+        }
+
+        .line .who {
+            font-weight: 600;
+        }
+
+        .line.you .who {
+            color: #4d9bff;
+        }
+
+        .line.str .who {
+            color: #ff6b6b;
+        }
+
+        #typing {
+            min-height: 1.4rem;
+            padding: 0 .75rem;
+            font-size: .85rem;
+            color: var(--bs-secondary-color);
+        }
+
+        /* interests */
+        #tagBox {
+            background: var(--bs-tertiary-bg);
+            border-radius: 2rem;
+            padding: .15rem .6rem;
+            min-width: 0;
+        }
+
+        #tagInput {
+            background: transparent;
+            border: 0;
+            box-shadow: none;
+            max-width: 230px;
+            min-width: 120px;
+            flex: 1;
+        }
+
+        #tagInput:focus {
+            background: transparent;
+            box-shadow: none;
+        }
+
+        .chip .btn-close {
+            font-size: .55rem;
+            margin-left: .35rem;
+            vertical-align: middle;
+        }
+
+        @media (min-width: 992px) {
+            main {
+                flex-direction: row !important;
+            }
+
+            .stage {
+                flex: 1 1 auto;
+            }
+
+            .chat {
+                flex: 0 0 380px;
+            }
+
+            #local {
+                width: 22%;
+            }
+        }
+    </style>
+</head>
+
+<body>
+
+    <header class="px-3 py-2 border-bottom d-flex align-items-center gap-3">
+        <span class="fw-bold fs-5 text-nowrap">Strangers<span class="text-primary">.</span></span>
+        <div id="tagBox" class="d-flex align-items-center flex-wrap gap-1 flex-grow-1">
+            <div id="chips" class="d-flex flex-wrap gap-1"></div>
+            <input id="tagInput" class="form-control form-control-sm" maxlength="20" placeholder="Add interests (Enter)"
+                autocomplete="off">
+        </div>
+    </header>
+
+    <main class="flex-grow-1 d-flex flex-column gap-2 p-2" style="min-height:0">
+        <section class="stage">
+            <video id="remote" autoplay playsinline></video>
+            <video id="local" autoplay playsinline muted></video>
+            <div id="overlay">
+                <div id="spinner" class="spinner-border text-primary d-none" role="status"></div>
+                <div id="overlayText">Press <b>New</b> to start</div>
+            </div>
+        </section>
+
+        <section class="chat card">
+            <div id="log"></div>
+            <div id="typing"></div>
+            <form id="form" class="d-flex gap-2 p-2 border-top" autocomplete="off">
+                <button type="button" id="mainBtn" class="btn btn-primary px-3" style="min-width:86px">New</button>
+                <input id="msg" class="form-control" placeholder="Type a message..." maxlength="2000" disabled>
+                <button id="sendBtn" class="btn btn-secondary" disabled>Send</button>
+            </form>
+        </section>
+    </main>
+
+    <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+    <script>
+        (() => {
+            const $ = id => document.getElementById(id);
+            const remote = $('remote'), local = $('local'), overlay = $('overlay'), spinner = $('spinner'),
+                overlayText = $('overlayText'), logEl = $('log'), typingEl = $('typing'), form = $('form'),
+                msgIn = $('msg'), sendBtn = $('sendBtn'), mainBtn = $('mainBtn'),
+                chips = $('chips'), tagInput = $('tagInput');
+
+            const PREFIX = 'strangers-v1-';
+            const MAX_TAGS = 3;
+            const PEER_OPTS = {
+                debug: 0, config: {
+                    iceServers: [
+                        { urls: 'stun:stun.l.google.com:19302' },
+                        { urls: 'stun:global.stun.twilio.com:3478' },
+                        {
+                            urls: ['turn:openrelay.metered.ca:80', 'turn:openrelay.metered.ca:443?transport=tcp'],
+                            username: 'openrelayproject', credential: 'openrelayproject'
+                        }
+                    ]
+                }
+            };
+
+            let state = 'idle';            // idle | searching | connected | ended
+            let tags = [];
+            let localStream = null;
+            let allPeers = [], conn = null, call = null;
+            let joining = false, sid = 0, remoteLive = false;
+            let armed = false, armTimer, fallbackTimer, noVideoTimer, typTimer, iTyping = false;
+
+            /* ---------- interests ---------- */
+            try { tags = JSON.parse(localStorage.getItem('tags') || '[]').slice(0, MAX_TAGS); } catch (e) { }
+            const saveTags = () => { try { localStorage.setItem('tags', JSON.stringify(tags)); } catch (e) { } };
+
+            function keyOf(t) {
+                t = t.toLowerCase().trim();
+                const a = t.replace(/[^a-z0-9]/g, '');
+                if (a.length === t.replace(/\s/g, '').length) return a;
+                let h = 0; for (const ch of t) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+                return a + 'x' + h.toString(36);
+            }
+
+            function renderTags() {
+                chips.innerHTML = '';
+                const locked = state === 'searching' || state === 'connected';
+                tags.forEach((t, i) => {
+                    const s = document.createElement('span');
+                    s.className = 'chip badge rounded-pill text-bg-primary fw-normal';
+                    s.textContent = t;
+                    if (!locked) {
+                        const x = document.createElement('button');
+                        x.type = 'button'; x.className = 'btn-close btn-close-white'; x.setAttribute('aria-label', 'Remove');
+                        x.onclick = () => { tags.splice(i, 1); saveTags(); renderTags(); };
+                        s.appendChild(x);
+                    }
+                    chips.appendChild(s);
+                });
+                tagInput.disabled = locked;
+                tagInput.placeholder = tags.length >= MAX_TAGS ? 'Max 3 interests' : 'Add interests (Enter)';
+            }
+
+            function addTag(v) {
+                v = v.replace(/,/g, ' ').trim().toLowerCase().slice(0, 20);
+                tagInput.value = '';
+                if (!v || tags.length >= MAX_TAGS) return;
+                if (tags.some(t => keyOf(t) === keyOf(v))) return;
+                tags.push(v); saveTags(); renderTags();
+            }
+
+            tagInput.addEventListener('keydown', e => {
+                if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); addTag(tagInput.value); }
+                else if (e.key === 'Backspace' && !tagInput.value && tags.length) { tags.pop(); saveTags(); renderTags(); }
+                e.stopPropagation();
+            });
+            tagInput.addEventListener('blur', () => addTag(tagInput.value));
+
+            /* ---------- chat log ---------- */
+            function addLine(kind, text) {
+                const d = document.createElement('div');
+                d.className = 'line ' + kind;
+                if (kind !== 'sys') {
+                    const w = document.createElement('span');
+                    w.className = 'who'; w.textContent = kind === 'you' ? 'You: ' : 'Stranger: ';
+                    d.appendChild(w);
+                }
+                d.appendChild(document.createTextNode(text));
+                logEl.appendChild(d);
+                logEl.scrollTop = logEl.scrollHeight;
+            }
+            const sys = t => addLine('sys', t);
+
+            /* ---------- UI state ---------- */
+            function renderBtn() {
+                if (state === 'idle' || state === 'ended') { mainBtn.textContent = 'New'; mainBtn.className = 'btn btn-primary px-3'; }
+                else if (armed) { mainBtn.textContent = 'Really?'; mainBtn.className = 'btn btn-danger px-3'; }
+                else { mainBtn.textContent = 'Stop'; mainBtn.className = 'btn btn-outline-danger px-3'; }
+            }
+
+            function renderOverlay(text) {
+                let msg = text, spin = false, show = true;
+                if (!msg) {
+                    if (state === 'idle') msg = 'Press <b>New</b> to start';
+                    else if (state === 'searching') { msg = 'Looking for someone...'; spin = true; }
+                    else if (state === 'connected') { if (remoteLive) show = false; else { msg = 'Connecting video...'; spin = true; } }
+                    else msg = 'Chat ended. Press <b>New</b> to find someone else.';
+                }
+                overlay.classList.toggle('d-none', !show);
+                spinner.classList.toggle('d-none', !spin);
+                overlayText.innerHTML = msg || '';
+            }
+
+            function setState(s) {
+                state = s; armed = false; clearTimeout(armTimer);
+                if (s !== 'connected') remoteLive = false;
+                const on = s === 'connected';
+                msgIn.disabled = !on; sendBtn.disabled = !on;
+                if (on && matchMedia('(hover: hover)').matches) msgIn.focus();
+                renderTags(); renderBtn(); renderOverlay();
+            }
+
+            /* ---------- camera ---------- */
+            async function ensureMedia() {
+                if (localStream) return true;
+                if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                    renderOverlay('Camera needs <b>HTTPS</b> (or localhost).'); return false;
+                }
+                try {
+                    localStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: true });
+                } catch (e) {
+                    try { localStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false }); }
+                    catch (e2) { renderOverlay('Allow camera &amp; microphone access, then press <b>New</b>.'); return false; }
+                }
+                local.srcObject = localStream; local.style.display = 'block';
+                return true;
+            }
+
+            /* ---------- matchmaking ---------- */
+            function dropPeer(p) { try { p.destroy(); } catch (e) { } allPeers = allPeers.filter(x => x !== p); }
+
+            function cleanup() {
+                sid++; joining = false;
+                clearTimeout(fallbackTimer); clearTimeout(noVideoTimer); clearTimeout(typTimer);
+                const c = conn, k = call; conn = null; call = null;
+                try { k && k.close(); } catch (e) { }
+                try { c && c.close(); } catch (e) { }
+                allPeers.forEach(p => { try { p.destroy(); } catch (e) { } });
+                allPeers = [];
+                remote.srcObject = null; typingEl.textContent = ''; iTyping = false;
+            }
+
+            async function start() {
+                if (!(await ensureMedia())) return;
+                cleanup();
+                const my = sid;
+                logEl.innerHTML = '';
+                setState('searching');
+                sys('Looking for someone you can chat with...');
+                const keys = tags.length ? tags.map(t => 't-' + keyOf(t)) : ['any'];
+                keys.forEach(k => tryKey(k, my));
+                if (tags.length) {
+                    fallbackTimer = setTimeout(() => {
+                        if (sid === my && state === 'searching') {
+                            sys('No one with common interests yet. Also looking for random strangers.');
+                            tryKey('any', my);
+                        }
+                    }, 10000);
+                }
+            }
+
+            // Try to become the host of a lobby; if it's taken, someone is waiting there, so join them.
+            function tryKey(key, my) {
+                if (sid !== my || state !== 'searching') return;
+                const p = new Peer(PREFIX + key, PEER_OPTS);
+                allPeers.push(p);
+                p.on('connection', c => onIncoming(c, my));
+                p.on('call', cl => {
+                    if (conn && state === 'connected' && cl.peer === conn.peer) { cl.answer(localStream); hookCall(cl); }
+                    else cl.close();
+                });
+                p.on('disconnected', () => { if (!p.destroyed && sid === my && state === 'searching') { try { p.reconnect(); } catch (e) { } } });
+                p.on('error', e => {
+                    if (sid !== my) return;
+                    if (e.type === 'unavailable-id') { dropPeer(p); joinLobby(key, my); }
+                    else if (state === 'searching') {
+                        dropPeer(p); setTimeout(() => tryKey(key, my), 3000 + Math.random() * 1500);
+                    }
+                });
+            }
+
+            function joinLobby(key, my) {
+                if (sid !== my || state !== 'searching') return;
+                if (joining) { setTimeout(() => joinLobby(key, my), 600 + Math.random() * 900); return; }
+                joining = true;
+                const jp = new Peer(PEER_OPTS);
+                allPeers.push(jp);
+                let done = false, timer;
+                const fail = () => {
+                    if (done) return; done = true; clearTimeout(timer);
+                    if (sid === my) joining = false;
+                    dropPeer(jp);
+                    if (sid === my) setTimeout(() => tryKey(key, my), 400 + Math.random() * 1600);
+                };
+                timer = setTimeout(fail, 7000);
+                jp.on('error', fail);
+                jp.on('open', () => {
+                    const c = jp.connect(PREFIX + key, { reliable: true });
+                    c.on('open', () => c.send({ t: 'hi' }));
+                    c.on('data', d => {
+                        if (!d || done) return;
+                        if (d.t === 'ok') {
+                            done = true; clearTimeout(timer); joining = false;
+                            if (sid !== my || state !== 'searching') { try { c.close(); } catch (e) { } dropPeer(jp); return; }
+                            matched(c, 'caller');
+                        } else if (d.t === 'busy') { try { c.close(); } catch (e) { } fail(); }
+                    });
+                    c.on('close', fail);
+                    c.on('error', fail);
+                });
+            }
+
+            function onIncoming(c, my) {
+                c.on('data', d => {
+                    if (!d || d.t !== 'hi') return;
+                    if (sid !== my || state !== 'searching' || joining) {
+                        try { c.send({ t: 'busy' }); } catch (e) { }
+                        setTimeout(() => { try { c.close(); } catch (e) { } }, 300);
+                        return;
+                    }
+                    matched(c, 'callee');
+                    try { c.send({ t: 'ok' }); } catch (e) { }
+                });
+            }
+
+            function matched(c, role) {
+                const keep = c.provider;
+                allPeers.filter(p => p !== keep).forEach(p => { try { p.destroy(); } catch (e) { } });
+                allPeers = [keep];
+                clearTimeout(fallbackTimer);
+                conn = c; joining = false;
+                setState('connected');
+                c.on('data', onData);
+                c.on('close', () => { if (conn === c) ended('Stranger has disconnected.'); });
+                c.on('error', () => { });
+                safeSend({ t: 'tags', tags });
+                sys("You're now chatting with a random stranger. Say hi!");
+                if (role === 'caller') hookCall(keep.call(c.peer, localStream));
+                noVideoTimer = setTimeout(() => {
+                    if (state === 'connected' && !remoteLive) sys('Video could not connect. Press Stop, then New.');
+                }, 15000);
+            }
+
+            function hookCall(cl) {
+                call = cl;
+                cl.on('stream', s => {
+                    if (call !== cl) return;
+                    remote.srcObject = s; remote.play().catch(() => { });
+                    remoteLive = true; clearTimeout(noVideoTimer); renderOverlay();
+                });
+                cl.on('close', () => { if (call === cl && state === 'connected') ended('Stranger has disconnected.'); });
+                cl.on('error', () => { });
+            }
+
+            function ended(text) {
+                if (state !== 'connected') return;
+                sys(text); cleanup(); setState('ended');
+            }
+
+            function stop() {
+                if (state === 'searching') sys('You stopped looking.');
+                else if (state === 'connected') sys('You have disconnected.');
+                cleanup(); setState('ended');
+            }
+
+            /* ---------- messages ---------- */
+            function safeSend(o) { try { if (conn && conn.open) conn.send(o); } catch (e) { } }
+
+            function onData(d) {
+                if (!d) return;
+                if (d.t === 'msg') { typingEl.textContent = ''; addLine('str', String(d.m).slice(0, 2000)); }
+                else if (d.t === 'typing') typingEl.textContent = d.v ? 'Stranger is typing...' : '';
+                else if (d.t === 'tags' && Array.isArray(d.tags)) {
+                    const theirs = d.tags.map(x => keyOf(String(x)));
+                    const common = tags.filter(t => theirs.includes(keyOf(t)));
+                    if (common.length) sys('You both like: ' + common.join(', ') + '.');
+                }
+            }
+
+            form.addEventListener('submit', e => {
+                e.preventDefault();
+                const text = msgIn.value.trim();
+                if (!text || state !== 'connected') return;
+                safeSend({ t: 'msg', m: text });
+                addLine('you', text);
+                msgIn.value = '';
+                clearTimeout(typTimer); iTyping = false; safeSend({ t: 'typing', v: false });
+            });
+
+            msgIn.addEventListener('input', () => {
+                if (state !== 'connected') return;
+                if (!iTyping) { iTyping = true; safeSend({ t: 'typing', v: true }); }
+                clearTimeout(typTimer);
+                typTimer = setTimeout(() => { iTyping = false; safeSend({ t: 'typing', v: false }); }, 1500);
+            });
+
+            /* ---------- Stop -> Really? -> New ---------- */
+            mainBtn.addEventListener('click', () => {
+                if (state === 'idle' || state === 'ended') { start(); return; }
+                if (!armed) {
+                    armed = true; renderBtn();
+                    armTimer = setTimeout(() => { armed = false; renderBtn(); }, 3000);
+                } else {
+                    armed = false; clearTimeout(armTimer); stop();
+                }
+            });
+
+            document.addEventListener('keydown', e => { if (e.key === 'Escape') mainBtn.click(); });
+            window.addEventListener('pagehide', cleanup);
+
+            renderTags(); renderBtn(); renderOverlay();
+        })();
+    </script>
+</body>
+
+</html>
